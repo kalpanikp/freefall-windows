@@ -196,3 +196,27 @@ h2 small { text-transform: none; letter-spacing: 0; color: var(--dim); font-weig
 .feed.mini { flex: 0 1 auto; max-height: 230px; margin-top: 10px; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* live */
+.talk .wave { display: none; gap: 3px; align-items: center; height: 18px; }
+.talk .wave i { width: 3px; height: 6px; border-radius: 2px; background: currentColor; animation: wave 900ms ease-in-out infinite; }
+.talk .wave i:nth-child(2) { animation-delay: 120ms; } .talk .wave i:nth-child(3) { animation-delay: 240ms; } .talk .wave i:nth-child(4) { animation-delay: 360ms; }
+@keyframes wave { 50% { height: 16px; } }
+.talk.live { background: linear-gradient(135deg, var(--accent), #6d5df0); border-color: transparent; color: #fff; box-shadow: 0 0 0 6px rgba(139,124,246,.18); }
+.talk.live .wave { display: inline-flex; }
+.talk.live svg { display: none; }
+.talk.live.typing { background: var(--panel-2); color: var(--text); box-shadow: none; border: 1px solid var(--line-2); }
+.talk.live.typing .wave { display: none; }
+.talk.pending { opacity: .7; }
+.timing { margin: 4px 0 0; text-align: center; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.timing b { color: var(--green); font-weight: 600; }
+.msg.partial { opacity: .65; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
+.seg.three { grid-template-columns: repeat(3, 1fr); }
+.seg button { display: flex; flex-direction: column; align-items: center; padding: 7px 4px; border-radius: 9px; color: var(--muted); min-height: 40px; justify-content: center; transition-property: background-color, color; transition-duration: 150ms; }
+.seg button b { font-weight: 600; font-size: 12.5px; }
+.seg button small { font-size: 10.5px; color: var(--dim); }
+.seg button.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+.seg button.on b { color: var(--accent-2); }
+.help.inline { display: inline; margin-left: 4px; }
+#instructions { resize: vertical; min-height: 64px; }

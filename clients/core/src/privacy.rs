@@ -187,6 +187,17 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
+
+/// Frame-pixel rects of every secure field in a tree (their values are never read).
+pub fn walk_secure(nodes: &[AxNode], out: &mut Vec<[i64; 4]>) {
+    for n in nodes {
+        if n.secure {
+            out.push(n.rect);
+        } else {
+            walk_secure(&n.children, out);
+        }
+    }
+}
 const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
     "terminal",

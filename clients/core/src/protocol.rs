@@ -399,6 +399,12 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    /// Live mode and drawing events, passed to the app with their data:
+    /// live.state, live.transcript, live.activity, ink.draw.
+    Data {
+        kind: String,
+        data: Value,
+    },
     Other(String),
 }
 
@@ -417,6 +423,10 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            "live.state" | "live.transcript" | "live.activity" | "ink.draw" => BrainEvent::Data {
+                kind: env.kind.clone(),
+                data: env.data.clone(),
+            },
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

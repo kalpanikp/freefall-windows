@@ -14,16 +14,21 @@
 //! {"cmd":"audio_end"}                    push to talk released
 //! {"cmd":"confirm","id":"...","approved":true}
 //! {"cmd":"stop"}                         same as Esc twice
+//! {"cmd":"live_start","provider":"gemini-live:..."}  Live mode: talk freely, it acts while you talk
+//! {"cmd":"live_stop"}
+//! {"cmd":"memory","text":"..."}          custom instructions (planner context)
 //! {"cmd":"quit"}                         end the session and exit (stdin EOF too)
 //! ```
 //!
 //! Out (stdout): `{"ev": ...}` with `connecting`, `ready`, `say`, `label`,
-//! `commands`, `result`, `point`, `task`, `confirm`, `safety`, `stopped`,
+//! `commands`, `result`, `point`, `draw`, `task`, `confirm`, `safety`,
+//! `live_state`, `live_transcript`, `live_activity`, `timing`, `stopped`,
 //! `error`, `brain_error`.
 //!
 //! Screen frames go to the brain only while something is happening: from
 //! the first push-to-talk chunk or typed request until the task ends, one
-//! per second. Idle, nothing is captured.
+//! per second; in Live mode up to four a second, and only when the screen
+//! changed. Idle, nothing is captured.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -34,6 +39,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::backend::Backends;
+use crate::plan::Pace;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
@@ -49,6 +55,9 @@ pub struct AppArgs {
     /// The person accepted the drive-mode consent screen in the app.
     pub drive_consent: bool,
     pub fake: bool,
+    /// Draw on screen: the app has an overlay.
+    pub draw: bool,
+    pub pace: Pace,
 }
 
 /// One message from the app.
@@ -60,6 +69,9 @@ pub enum AppIn {
     Confirm { id: String, approved: bool },
     Stop,
     Quit,
+    LiveStart(Option<String>),
+    LiveStop,
+    Memory(String),
 }
 
 pub fn parse_in(line: &str) -> Result<AppIn, String> {
@@ -80,6 +92,9 @@ pub fn parse_in(line: &str) -> Result<AppIn, String> {
             approved: v.get("approved").and_then(Value::as_bool).unwrap_or(false),
         },
         "stop" => AppIn::Stop,
+        "live_start" => AppIn::LiveStart(s("provider").map(str::to_string).filter(|p| !p.trim().is_empty())),
+        "live_stop" => AppIn::LiveStop,
+        "memory" => AppIn::Memory(s("text").unwrap_or_default().to_string()),
         "quit" => AppIn::Quit,
         other => return Err(format!("unknown app cmd {other}")),
     })
@@ -131,6 +146,7 @@ type Out = Rc<RefCell<Box<dyn FnMut(Value)>>>;
 type Pending = Rc<RefCell<VecDeque<AppIn>>>;
 
 const FRAME_EVERY: Duration = Duration::from_millis(1000);
+const LIVE_FRAME_EVERY: Duration = Duration::from_millis(250);
 const CONFIRM_MAX: Duration = Duration::from_secs(60);
 
 /// Run until the app says quit or stdin closes. `make` gives the OS parts of
@@ -175,12 +191,17 @@ pub fn run_app(
         }
     };
 
+    let mut live_wanted: Option<Option<String>> = None;
+    let mut memory: Option<String> = None;
     loop {
         // ---- connect a new session (the brain may still be starting) ----
         let parts = make()?;
         let mut cfg = ClientConfig::new(client_name);
         cfg.mode = args.mode;
         cfg.drive_consent = args.drive_consent;
+        cfg.draw = args.draw;
+        cfg.live = true;
+        cfg.pace = args.pace;
         if let Some(name) = &args.private {
             let binding = parts.target.ok_or_else(|| format!("{name} is not running"))?;
             cfg.scope = CaptureScope::Private {
@@ -221,7 +242,22 @@ pub fn run_app(
             "private": args.private,
         }));
 
-        match drive_session(&mut c, &next, &emit) {
+        // Live and custom instructions survive a stop: the new session gets them again.
+        let mut live: Option<Option<String>> = live_wanted.clone();
+        if let Some(text) = &memory {
+            c.set_memory(text)?;
+        }
+        if let Some(provider) = &live {
+            c.live_start(provider.as_deref())?;
+        }
+        let end = drive_session(&mut c, &next, &emit, &mut live, &mut memory);
+        // Esc twice / Stop ends Live too; a lost connection brings it back.
+        live_wanted = if matches!(end, Ok(SessionEnd::Stopped)) {
+            None
+        } else {
+            live
+        };
+        match end {
             Ok(SessionEnd::Quit) => {
                 let released = c.release_input();
                 if !released.is_empty() {
@@ -250,10 +286,17 @@ fn drive_session(
     c: &mut Client<WsTransport>,
     next: &impl Fn() -> Option<AppIn>,
     emit: &impl Fn(Value),
+    live: &mut Option<Option<String>>,
+    memory: &mut Option<String>,
 ) -> Result<SessionEnd, String> {
     let mut busy = false; // a task is running or the person is talking
+    let mut live_on = false; // the brain said live.state on
     let mut last_frame: Option<Instant> = None;
     let mut results_sent = 0;
+    // Speech (or a typed request) ended at this instant: the first action
+    // after it is the number Skydive brags about.
+    let mut heard_at: Option<Instant> = None;
+    let mut last_sent: Option<Instant> = None;
     let frame = |c: &mut Client<WsTransport>, last: &mut Option<Instant>| -> Result<(), String> {
         c.capture_once()?;
         *last = Some(Instant::now());
@@ -266,6 +309,7 @@ fn drive_session(
                     frame(c, &mut last_frame)?; // the request goes with a fresh screen
                     c.send_text(&text)?;
                     busy = true;
+                    heard_at = Some(Instant::now());
                 }
                 AppIn::Audio(pcm) => {
                     if !busy {
@@ -274,7 +318,23 @@ fn drive_session(
                     }
                     c.send_audio(&pcm)?;
                 }
-                AppIn::AudioEnd => c.end_audio()?,
+                AppIn::AudioEnd => {
+                    c.end_audio()?;
+                    heard_at = Some(Instant::now());
+                }
+                AppIn::LiveStart(provider) => {
+                    *live = Some(provider.clone());
+                    frame(c, &mut last_frame)?;
+                    c.live_start(provider.as_deref())?;
+                }
+                AppIn::LiveStop => {
+                    *live = None;
+                    c.live_stop()?;
+                }
+                AppIn::Memory(text) => {
+                    c.set_memory(&text)?;
+                    *memory = (!text.trim().is_empty()).then_some(text);
+                }
                 AppIn::Confirm { .. } => {} // late answer to a dialog that timed out
                 AppIn::Stop => c.stop_now()?,
                 AppIn::Quit => return Ok(SessionEnd::Quit),
@@ -288,6 +348,9 @@ fn drive_session(
         for p in c.points.drain(..) {
             emit(json!({"ev": "point", "x": p[0], "y": p[1]}));
         }
+        for d in c.draws.drain(..) {
+            emit(json!({"ev": "draw", "draw": d}));
+        }
         if let Some(event) = event {
             match &event {
                 BrainEvent::Say(s) => emit(json!({"ev": "say", "text": s.text})),
@@ -295,6 +358,37 @@ fn drive_session(
                 BrainEvent::Commands(cmds) => {
                     let lines: Vec<&str> = cmds.cmds.iter().map(|c| c.line.as_str()).collect();
                     emit(json!({"ev": "commands", "lines": lines}));
+                    if let Some(t) = heard_at.take() {
+                        emit(json!({"ev": "timing", "first_action_ms": t.elapsed().as_millis() as u64}));
+                    }
+                    // Show the model the result of what it just did, at once.
+                    if live_on {
+                        last_frame = None;
+                    }
+                }
+                BrainEvent::Data { kind, data } => {
+                    let name = kind.replace('.', "_");
+                    let mut v = data.clone();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("ev".into(), json!(name));
+                    }
+                    emit(v);
+                    match kind.as_str() {
+                        "live.state" => {
+                            live_on = data.get("on").and_then(Value::as_bool).unwrap_or(false);
+                            if !live_on {
+                                *live = None; // ended by the brain (error, guard): don't restart it
+                            }
+                        }
+                        "live.activity" => {
+                            let user = data.get("who").and_then(Value::as_str) == Some("user");
+                            let active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
+                            if user && !active {
+                                heard_at = Some(Instant::now());
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 BrainEvent::TaskUpdated(t) => {
                     emit(json!({"ev": "task", "state": t.state, "title": t.title}));
@@ -320,7 +414,19 @@ fn drive_session(
         if c.stopped() {
             return Ok(SessionEnd::Stopped);
         }
-        if busy && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
+        if live_on {
+            // Up to 4 a second when the screen changes, and at least one a
+            // second when it does not: the live model waits for a frame
+            // newer than what it heard.
+            if last_frame.is_none_or(|t| t.elapsed() >= LIVE_FRAME_EVERY) {
+                let stale = last_sent.is_none_or(|t: Instant| t.elapsed() >= FRAME_EVERY);
+                let sent = if stale { c.capture_once()? } else { c.capture_changed()? };
+                if sent {
+                    last_sent = Some(Instant::now());
+                }
+                last_frame = Some(Instant::now());
+            }
+        } else if busy && last_frame.is_none_or(|t| t.elapsed() >= FRAME_EVERY) {
             frame(c, &mut last_frame)?;
         }
     }
@@ -384,6 +490,8 @@ pub fn parse_app_args(args: &[String]) -> Result<AppArgs, String> {
         private: None,
         drive_consent: false,
         fake: false,
+        draw: true,
+        pace: Pace::Balanced,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -395,6 +503,8 @@ pub fn parse_app_args(args: &[String]) -> Result<AppArgs, String> {
             "--private" => a.private = Some(value()?).filter(|p| !p.trim().is_empty()),
             "--drive-consent" => a.drive_consent = true,
             "--fake" => a.fake = true,
+            "--no-draw" => a.draw = false,
+            "--pace" => a.pace = Pace::parse(&value()?).ok_or("pace is deliberate, balanced or fast")?,
             other => return Err(format!("unknown app argument {other}")),
         }
     }

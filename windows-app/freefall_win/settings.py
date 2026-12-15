@@ -28,6 +28,7 @@ KEY_ENV = {
 # Planner presets: label -> provider spec. "custom" lets the person type any
 # `vendor:model` the brain knows (ollama:..., lmstudio:..., vercel:...).
 MODELS = [
+    {"id": "gemini:gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite (Google key)", "key": "gemini", "note": "Fast and cheap. One Google key also runs Live."},
     {"id": "openrouter:google/gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite via OpenRouter", "key": "openrouter", "note": "Fast and cheap. The brain's default."},
     {"id": "openrouter:anthropic/claude-haiku-5.5", "label": "Claude Haiku 5.5 via OpenRouter", "key": "openrouter", "note": "Fast, careful clicker."},
     {"id": "anthropic:claude-haiku-5-5", "label": "Claude Haiku 5.5 (Anthropic key)", "key": "anthropic", "note": "Direct to Anthropic."},
@@ -48,13 +49,22 @@ SPEECH = [
     {"id": "gemini:gemini-3.1-flash-lite", "label": "Gemini (audio to text)", "key": "gemini", "local": False},
 ]
 
+LIVE_MODELS = [
+    {"id": "gemini-live:gemini-4-live", "label": "Gemini Live (Google key)", "key": "gemini",
+     "note": "Hears you and watches the screen at once, so it acts while you talk."},
+    {"id": "openai-realtime:gpt-realtime-2.1", "label": "OpenAI Realtime (OpenAI key)", "key": "openai",
+     "note": "Sees fewer frames (one every 2 s)."},
+]
+ACTION_SPEEDS = ["deliberate", "balanced", "fast"]
+VOICE_MODES = ["live", "push"]
+
 HOTKEYS = ["ctrl+space", "ctrl+shift+space", "alt+space", "ctrl+alt+space", "f8", "f9"]
 MODES = ["dry-run", "background", "guide", "drive"]
 
 
 @dataclass
 class Settings:
-    provider: str = "openrouter:google/gemini-3.1-flash-lite"
+    provider: str = "gemini:gemini-3.1-flash-lite"
     decider: str = "local"
     stt: str = "parakeet:v3"
     stt_language: str = "auto"
@@ -65,6 +75,12 @@ class Settings:
     start_with_windows: bool = False
     show_companion: bool = True
     onboarded: bool = False
+    # Skydive-style: "live" = press the shortcut once and just talk (a
+    # realtime model hears and watches continuously); "push" = hold to talk.
+    voice_mode: str = "live"
+    live_model: str = "gemini-live:gemini-4-live"
+    action_speed: str = "balanced"
+    instructions: str = ""  # custom instructions, sent as planner context
     # The person accepted the drive-mode consent screen (asked again each
     # time drive is switched on; never carried over by a settings file).
     drive_consent: bool = field(default=False, metadata={"transient": True})
@@ -97,6 +113,13 @@ class Settings:
             self.decider = "local"
         if not self.stt:
             self.stt = Settings.stt
+        if self.voice_mode not in VOICE_MODES:
+            self.voice_mode = "live"
+        if self.action_speed not in ACTION_SPEEDS:
+            self.action_speed = "balanced"
+        if ":" not in self.live_model:
+            self.live_model = Settings.live_model
+        self.instructions = self.instructions[:2000]
         self.private_app = self.private_app.removesuffix(".exe").strip()
 
     def to_dict(self) -> dict:
@@ -112,8 +135,12 @@ class Settings:
         vendor = self.provider.split(":", 1)[0]
         if vendor in KEY_ENV:
             need.append(vendor)
-        for spec in (self.decider, self.stt):
+        specs = [self.decider, self.stt]
+        if self.voice_mode == "live":
+            specs.append(self.live_model)
+        for spec in specs:
             v = spec.split(":", 1)[0]
+            v = {"gemini-live": "gemini", "openai-realtime": "openai"}.get(v, v)
             if v in KEY_ENV and v not in need:
                 need.append(v)
         return need

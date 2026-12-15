@@ -12,9 +12,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::draw::{self, Draw};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
-use crate::plan::{self, Mapping};
+use crate::plan::{self, Mapping, Pace};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
@@ -31,6 +32,12 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Draw on screen (`draw` capability): the app has an overlay.
+    pub draw: bool,
+    /// Live mode (`live` capability): the app streams the microphone.
+    pub live: bool,
+    /// Action speed for pointer moves and typing.
+    pub pace: Pace,
 }
 
 impl ClientConfig {
@@ -42,6 +49,9 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            draw: false,
+            live: false,
+            pace: Pace::Fast,
         }
     }
 }
@@ -81,6 +91,11 @@ pub struct Client<T: Transport> {
     /// Global points the agent's pointer lines act on (or would, in dry-run),
     /// in order, for an on-screen companion. The app drains it.
     pub points: Vec<[f64; 2]>,
+    /// Drawings the brain asked for, in screen points. The app drains it.
+    pub draws: Vec<Draw>,
+    /// Where the agent last put the pointer (drive mode), for gliding.
+    last_pointer: Option<[f64; 2]>,
+    last_hash: Option<u64>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -111,6 +126,9 @@ impl<T: Transport> Client<T> {
             confirmer: None,
             audio_seq: 0,
             points: Vec::new(),
+            draws: Vec::new(),
+            last_pointer: None,
+            last_hash: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -149,6 +167,12 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.live {
+            capabilities.push("live".into());
+        }
+        if self.cfg.draw {
+            capabilities.push("draw".into());
         }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
@@ -195,6 +219,23 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
+    /// Live mode: one realtime model hears the microphone and watches the
+    /// screen, and acts while the person talks. `provider` is a live spec
+    /// such as `gemini-live:gemini-4-live`; None uses the brain's default.
+    pub fn live_start(&mut self, provider: Option<&str>) -> Result<(), String> {
+        self.send("live.start", &json!({ "provider": provider, "speak": false }))
+    }
+
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.send("live.stop", &json!({}))
+    }
+
+    /// Custom instructions and preferences as planner context (memory.set).
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(2000).collect();
+        self.send("memory.set", &json!({ "text": text }))
+    }
+
     /// Ask the person about confirmations instead of the fixed policy.
     pub fn set_confirmer(&mut self, confirmer: Confirmer) {
         self.confirmer = Some(confirmer);
@@ -219,6 +260,16 @@ impl<T: Transport> Client<T> {
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture(false)
+    }
+
+    /// Like [`capture_once`], but sends nothing when the screen has not
+    /// changed since the last frame sent (Live mode polls fast).
+    pub fn capture_changed(&mut self) -> Result<bool, String> {
+        self.capture(true)
+    }
+
+    fn capture(&mut self, only_changed: bool) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -233,6 +284,17 @@ impl<T: Transport> Client<T> {
             }
         };
         let frame = self.b.capture.grab(display, &plan)?;
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            frame.jpeg.hash(&mut h);
+            (frame.width, frame.height).hash(&mut h);
+            h.finish()
+        };
+        if only_changed && self.last_hash == Some(hash) {
+            return Ok(false);
+        }
+        self.last_hash = Some(hash);
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
@@ -390,7 +452,7 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_) | BrainEvent::Data { .. } | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -419,6 +481,9 @@ impl<T: Transport> Client<T> {
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        if draw::is_draw(&c.line) {
+            return self.run_draw(c);
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
@@ -457,6 +522,15 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        let glide = self.cfg.mode == Mode::Drive;
+        let last = events.iter().rev().find_map(|e| match e {
+            plan::PlannedEvent::MouseMove { x, y } => Some([*x, *y]),
+            _ => None,
+        });
+        let events = plan::pace(events, self.cfg.pace, self.last_pointer, glide);
+        if glide && last.is_some() {
+            self.last_pointer = last;
+        }
         match self.b.input.post(&events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
@@ -469,6 +543,50 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// A drawing line: never posts input. Mapped to screen points for the
+    /// overlay, refused over a password field of the bound app.
+    fn run_draw(&mut self, c: &WireCommand) -> Result<Value, String> {
+        if !self.cfg.draw {
+            return Ok(json!({ "via": "noop" })); // v1 lines to a client without an overlay
+        }
+        let mapping = c
+            .frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m))
+            .or_else(|| self.frames.back().map(|(_, m)| *m))
+            .ok_or("no_frame_mapping")?;
+        let element = c.element.as_ref().and_then(|r| {
+            self.tables
+                .iter()
+                .find(|(t, _)| *t == r.table)
+                .and_then(|(_, els)| els.iter().find(|e| e.n == Some(r.n)))
+                .map(|e| [e.x, e.y, e.w, e.h])
+        });
+        let d = draw::parse(&c.line, &mapping, element).map_err(|e| format!("bad_command: {e}"))?;
+        // Never over a secure text field: only its frame is read, never its value.
+        if let (Some(target), Some(bounds)) = (self.binding(), draw::bounds(&d)) {
+            let tree = self.b.ax.tree(target, mapping.region, mapping.frame)?;
+            let sx = mapping.region[2] / mapping.frame[0] as f64;
+            let sy = mapping.region[3] / mapping.frame[1] as f64;
+            let mut secure = Vec::new();
+            privacy::walk_secure(&tree, &mut secure);
+            for r in secure {
+                let g = [
+                    mapping.region[0] + r[0] as f64 * sx,
+                    mapping.region[1] + r[1] as f64 * sy,
+                    r[2] as f64 * sx,
+                    r[3] as f64 * sy,
+                ];
+                if draw::intersects(bounds, g) {
+                    return Err("draw_secure_field".into());
+                }
+            }
+        }
+        let shape = d.shape.clone();
+        self.draws.push(d);
+        Ok(json!({ "via": "overlay", "shape": shape }))
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop

@@ -135,7 +135,8 @@ class Engine:
 
     def command(self) -> list[str]:
         s = self.settings
-        cmd = [self.path or engine_path(), "--app", "--brain", self.brain_url, "--mode", s.mode]
+        cmd = [self.path or engine_path(), "--app", "--brain", self.brain_url, "--mode", s.mode,
+               "--pace", s.action_speed]
         if s.private_app:
             cmd += ["--private", s.private_app]
         if s.mode == "drive" and s.drive_consent:
@@ -191,6 +192,15 @@ class Engine:
 
     def confirm(self, confirm_id: str, approved: bool) -> bool:
         return self._send({"cmd": "confirm", "id": confirm_id, "approved": bool(approved)})
+
+    def live_start(self, provider: str) -> bool:
+        return self._send({"cmd": "live_start", "provider": provider})
+
+    def live_stop(self) -> bool:
+        return self._send({"cmd": "live_stop"})
+
+    def memory(self, text: str) -> bool:
+        return self._send({"cmd": "memory", "text": text})
 
     def stop_task(self) -> bool:
         return self._send({"cmd": "stop"})

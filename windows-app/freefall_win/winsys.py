@@ -29,7 +29,7 @@ if WINDOWS:
     user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 
 # Virtual-key codes for the talk shortcut presets.
-VK = {"space": 0x20, "f8": 0x77, "f9": 0x78}
+VK = {"space": 0x20, "f8": 0x77, "f9": 0x78, "d": 0x44}
 MOD = {"alt": 0x0001, "ctrl": 0x0002, "shift": 0x0004, "win": 0x0008}
 MOD_NOREPEAT = 0x4000
 VK_MOD = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12}
@@ -77,7 +77,7 @@ class PushToTalk:
     the keys from reaching the app in front); release is seen by polling the
     keys, since Windows sends no hotkey-up."""
 
-    def __init__(self, spec: str, on_down: Callable[[], None], on_up: Callable[[], None]):
+    def __init__(self, spec: str, on_down: Callable[[], None], on_up: Callable[[], None] | None = None):
         self.spec = spec
         self.on_down = on_down
         self.on_up = on_up
@@ -111,7 +111,8 @@ class PushToTalk:
                     # Held: wait for any key of the combo to come up.
                     while all(user32.GetAsyncKeyState(k) & 0x8000 for k in watch):
                         time.sleep(0.015)
-                    self.on_up()
+                    if self.on_up:
+                        self.on_up()
         finally:
             user32.UnregisterHotKey(None, 1)
 

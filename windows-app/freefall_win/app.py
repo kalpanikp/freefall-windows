@@ -22,7 +22,7 @@ from .audio import Mic, Speaker, mic_test
 from .controller import Controller
 from .overlay import NoOverlay, Overlay
 from .procs import self_command
-from .settings import DECIDERS, HOTKEYS, MODELS, SPEECH, Store, frozen, log_dir
+from .settings import ACTION_SPEEDS, DECIDERS, HOTKEYS, LIVE_MODELS, MODELS, SPEECH, Store, frozen, log_dir
 
 UI = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / ("freefall_win/ui" if frozen() else "ui")
 W, H = 400, 660
@@ -79,10 +79,17 @@ class Api:
         return self._c.state()
 
     def options(self):
-        return {"models": MODELS, "deciders": DECIDERS, "speech": SPEECH, "hotkeys": HOTKEYS}
+        return {"models": MODELS, "deciders": DECIDERS, "speech": SPEECH, "hotkeys": HOTKEYS,
+                "live_models": LIVE_MODELS, "action_speeds": ACTION_SPEEDS}
 
     def send_text(self, text):
         return self._c.send_text(str(text))
+
+    def toggle_live(self):
+        self._c.toggle_live()
+
+    def toggle_typing(self):
+        self._c.toggle_typing()
 
     def talk_start(self):
         self._c.talk_start()
@@ -160,27 +167,43 @@ class App:
         self.speaker = Speaker() if winsys.WINDOWS else None
         self.controller = Controller(
             self.store,
-            push=self.bridge.push,
+            push=self._on_state,
             overlay=self.overlay,
             speaker=self.speaker,
             mic_factory=Mic,
         )
         self.ptt: winsys.PushToTalk | None = None
+        self.typing_key: winsys.PushToTalk | None = None
         self.tray = None
         self.window = None
         self.quitting = False
 
-    # ---- hotkey
+    # ---- state and hotkeys
+    def _on_state(self, state: dict) -> None:
+        self.bridge.push(state)
+        # Ctrl+D belongs to Freefall only while Live is on.
+        live = bool(state.get("live"))
+        if live and self.typing_key is None:
+            self.typing_key = winsys.PushToTalk("ctrl+d", self._typing_toggled)
+            if not self.typing_key.start():
+                self.typing_key = None
+        elif not live and self.typing_key is not None:
+            self.typing_key.stop()
+            self.typing_key = None
+
+    def _typing_toggled(self) -> None:
+        self.controller.toggle_typing()
+        if self.controller.typing:
+            self.show()  # typing goes into the window's box
+
     def restart_hotkey(self) -> None:
         if self.ptt:
             self.ptt.stop()
-        self.ptt = winsys.PushToTalk(self.controller.settings.hotkey, self._talk_down, self.controller.talk_end)
+        c = self.controller
+        self.ptt = winsys.PushToTalk(c.settings.hotkey, c.hotkey_down, c.hotkey_up)
         if not self.ptt.start() and winsys.WINDOWS:
-            self.controller._notice("error", self.ptt.error)
-            self.controller._push()
-
-    def _talk_down(self) -> None:
-        self.controller.talk_start()
+            c._notice("error", self.ptt.error)
+            c._push()
 
     # ---- window
     def show(self) -> None:
@@ -237,6 +260,7 @@ class App:
 
         menu = pystray.Menu(
             pystray.MenuItem("Open Freefall", lambda: self.show(), default=True),
+            pystray.MenuItem(lambda item: "Stop Live" if c.live else "Start Live", lambda: c.toggle_live()),
             pystray.MenuItem("Stop everything", lambda: c.stop()),
             pystray.Menu.SEPARATOR,
             mode_item("dry-run", "Dry run (plans only)"),
@@ -256,6 +280,8 @@ class App:
         finally:
             if self.ptt:
                 self.ptt.stop()
+            if self.typing_key:
+                self.typing_key.stop()
             self.overlay.close()
             if self.tray:
                 self.tray.stop()

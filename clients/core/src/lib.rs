@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod draw;
 pub mod fakes;
 pub mod lines;
 pub mod media;

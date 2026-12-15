@@ -317,3 +317,133 @@ mod tests {
         assert!(h.is_empty() && h.release_events().is_empty());
     }
 }
+
+/// Action speed (Skydive's Deliberate / Balanced / Fast): how visibly the
+/// agent moves the pointer and types. It never changes what is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pace {
+    /// Pointer glides over ~450 ms, typing ~35 ms a character (capped).
+    Deliberate,
+    /// Pointer glides over ~140 ms, typing in short bursts.
+    #[default]
+    Balanced,
+    /// As planned: jumps and whole-string typing.
+    Fast,
+}
+
+impl Pace {
+    pub fn parse(s: &str) -> Option<Pace> {
+        match s {
+            "deliberate" => Some(Pace::Deliberate),
+            "balanced" => Some(Pace::Balanced),
+            "fast" => Some(Pace::Fast),
+            _ => None,
+        }
+    }
+}
+
+/// Most a paced command may add for typing, so takeover is checked again soon.
+pub const MAX_TYPING_PACE_MS: u64 = 2500;
+
+/// Spread pointer moves and typing out in time. `from` is where the pointer
+/// was last put (None: the first move jumps). `glide` is false where the
+/// pointer never moves (background mode posts to the window, not the cursor).
+pub fn pace(events: Vec<PlannedEvent>, speed: Pace, from: Option<[f64; 2]>, glide: bool) -> Vec<PlannedEvent> {
+    let (move_ms, steps, char_ms, burst) = match speed {
+        Pace::Fast => return events,
+        Pace::Balanced => (140u64, 8usize, 12u64, 6usize),
+        Pace::Deliberate => (450, 22, 35, 1),
+    };
+    let mut out = Vec::with_capacity(events.len() * 2);
+    let mut at = from;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } if glide => {
+                if let Some([x0, y0]) = at {
+                    let dist = ((x - x0).powi(2) + (y - y0).powi(2)).sqrt();
+                    if dist > 4.0 {
+                        let n = steps.min((dist / 6.0) as usize).max(2);
+                        let ms = (move_ms / n as u64).max(1);
+                        for i in 1..n {
+                            // ease out: fast start, gentle landing
+                            let t = i as f64 / n as f64;
+                            let k = 1.0 - (1.0 - t).powi(3);
+                            out.push(PlannedEvent::MouseMove {
+                                x: x0 + (x - x0) * k,
+                                y: y0 + (y - y0) * k,
+                            });
+                            out.push(PlannedEvent::Sleep { ms });
+                        }
+                    }
+                }
+                at = Some([x, y]);
+                out.push(PlannedEvent::MouseMove { x, y });
+            }
+            PlannedEvent::Unicode { text } => {
+                let chars: Vec<char> = text.chars().collect();
+                let chunks = chars.len().div_ceil(burst).max(1);
+                let per = (char_ms * burst as u64).min(MAX_TYPING_PACE_MS / chunks as u64);
+                for (i, c) in chars.chunks(burst).enumerate() {
+                    if i > 0 && per > 0 {
+                        out.push(PlannedEvent::Sleep { ms: per });
+                    }
+                    out.push(PlannedEvent::Unicode {
+                        text: c.iter().collect(),
+                    });
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    #[test]
+    fn fast_is_untouched_and_others_glide() {
+        let ev = vec![PlannedEvent::MouseMove { x: 100.0, y: 0.0 }];
+        assert_eq!(pace(ev.clone(), Pace::Fast, Some([0.0, 0.0]), true), ev);
+        let p = pace(ev.clone(), Pace::Deliberate, Some([0.0, 0.0]), true);
+        assert_eq!(p.last(), ev.last(), "lands exactly on the target");
+        let moves = p.iter().filter(|e| matches!(e, PlannedEvent::MouseMove { .. })).count();
+        assert!(moves > 5);
+        let slept: u64 = p
+            .iter()
+            .map(|e| if let PlannedEvent::Sleep { ms } = e { *ms } else { 0 })
+            .sum();
+        assert!((300..=500).contains(&slept), "{slept}");
+        // No known start, or background mode: no glide.
+        assert_eq!(pace(ev.clone(), Pace::Deliberate, None, true), ev);
+        assert_eq!(pace(ev.clone(), Pace::Balanced, Some([0.0, 0.0]), false), ev);
+    }
+
+    #[test]
+    fn typing_is_paced_but_capped_and_complete() {
+        let text = "x".repeat(500);
+        let p = pace(
+            vec![PlannedEvent::Unicode { text: text.clone() }],
+            Pace::Deliberate,
+            None,
+            true,
+        );
+        let typed: String = p
+            .iter()
+            .filter_map(|e| {
+                if let PlannedEvent::Unicode { text } = e {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(typed, text);
+        let slept: u64 = p
+            .iter()
+            .map(|e| if let PlannedEvent::Sleep { ms } = e { *ms } else { 0 })
+            .sum();
+        assert!(slept <= MAX_TYPING_PACE_MS);
+    }
+}

@@ -1,15 +1,20 @@
 # Freefall for Windows
 
 Talk, it clicks: a voice-and-screen agent for Windows 10 (2004+) and 11.
-Hold **Ctrl+Space** anywhere, say what you want, and Freefall works your apps
-while you watch. It's the open-source answer to OpenAI Skydive (macOS only,
+Press **Ctrl+Space** anywhere and just talk. Freefall watches your screen live
+and works your apps while you speak, often before you finish the sentence. It's the open-source answer to OpenAI Skydive (macOS only,
 ChatGPT Pro), and it works with any model.
 
 ## What you get
 
 | | |
 |---|---|
-| **Push to talk** | Hold Ctrl+Space (or Ctrl+Shift+Space, Alt+Space, F8, F9) from any app. The request goes out with a fresh frame of the screen, and Freefall starts while it plans. |
+| **Live (Skydive-style)** | Press Ctrl+Space once: a realtime model (Gemini Live by default, or OpenAI Realtime) hears your microphone and watches the screen at the same time, and acts while you talk. Ctrl+D switches between talking and typing. The screen goes out up to 4 frames a second while it changes, and at least 1 a second. |
+| **Push to talk** | The cheaper option: hold the shortcut while you speak, and it plans when you let go. |
+| **Draws on screen** | Boxes, circles, arrows, ink, highlighter, numbered steps, labels and answer cards, placed over the real controls. One Esc clears them. They never go over a password field. |
+| **Action speed** | Deliberate, Balanced or Fast: how visibly the pointer glides and how fast it types. It never changes what is done. |
+| **Custom instructions** | "I use Chrome and Excel, prefer shortcuts": sent to the model as context. |
+| **Timing** | After each request: milliseconds from when you finished talking to the first action. |
 | **Four modes** | **Dry run** (default) plans and shows where it *would* click. **Guide** points and explains, and never acts. **Background** works inside one app without moving your pointer. **Drive** uses the real mouse and keyboard, after a consent screen that is shown every time. |
 | **Companion** | A dot flies to where the agent is about to act, colored by mode, with a status pill at the bottom of the screen. It's hidden from screen capture, so the model never sees it. |
 | **Confirmations** | Sending, deleting, paying and passwords stop for a *Do it / Don't* card. No answer counts as no. |
@@ -72,6 +77,7 @@ PyInstaller, smoke-tests the bundle and builds the Inno Setup installer.
 - It hasn't run on a real Windows desktop yet. CI covers the engine, the app logic and the bundle, but not the WebView window, tray, hotkey or overlay on a signed-in desktop. Try it in Dry run first.
 - Esc twice can't reach Freefall while an administrator window is in front (a Windows rule). Use the Stop button.
 - `open "App"` isn't supported by the engine yet. Start the app yourself, or ask in Drive mode.
-- There's no drawing on screen yet (circles, arrows). Guide mode points with the companion and explains in words.
+- Skydive runs on GPT-6.1 Terra, which only exists inside ChatGPT (no API). Live speed here depends on Gemini Live / OpenAI Realtime; the timing readout shows the real number on your PC.
+- Live bills your Gemini key per minute of audio and video while it's on. Stop it when you're done, or use push to talk.
 
 Based on [Freefall](https://github.com/walidboulanouar/freefall) (MIT). Not affiliated with OpenAI.

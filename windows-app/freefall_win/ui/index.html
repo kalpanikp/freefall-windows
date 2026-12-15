@@ -52,9 +52,10 @@
         </button>
       </form>
       <div class="actions">
-        <button id="talk" class="talk" aria-label="Hold to talk">
+        <button id="talk" class="talk" aria-label="Talk">
+          <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
           <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
-          <span>Hold to talk</span>
+          <span class="t">Hold to talk</span>
         </button>
         <button id="stop" class="stop" title="Stop everything (Esc twice)">
           <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
@@ -62,6 +63,7 @@
         </button>
       </div>
       <p class="hint" id="hint">Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere to talk · <kbd>Esc</kbd> twice stops</p>
+      <p class="timing" id="timing" hidden></p>
     </section>
 
     <section id="settings" class="view" hidden>
@@ -82,6 +84,18 @@
 
       <h2>Voice</h2>
       <div class="field">
+        <label>How you talk</label>
+        <div class="seg" id="voiceMode">
+          <button data-v="live"><b>Live</b><small>press once, just talk</small></button>
+          <button data-v="push"><b>Push to talk</b><small>hold while you speak</small></button>
+        </div>
+      </div>
+      <div class="field" id="liveModelField">
+        <label for="liveModel">Live model</label>
+        <select id="liveModel"></select>
+        <p class="help" id="liveNote"></p>
+      </div>
+      <div class="field" id="sttField">
         <label for="stt">Speech to text</label>
         <select id="stt"></select>
         <div class="row tight" id="speechModelRow" hidden>
@@ -100,6 +114,20 @@
         </div>
       </div>
       <label class="toggle"><input type="checkbox" id="speak"><span></span>Speak replies out loud</label>
+
+      <h2>Actions</h2>
+      <div class="field">
+        <label>Action speed <small class="help inline">how fast it moves the pointer and types</small></label>
+        <div class="seg three" id="actionSpeed">
+          <button data-v="deliberate"><b>Deliberate</b></button>
+          <button data-v="balanced"><b>Balanced</b></button>
+          <button data-v="fast"><b>Fast</b></button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="instructions">Custom instructions</label>
+        <textarea id="instructions" rows="3" maxlength="2000" placeholder="e.g. I use Chrome and Excel. Prefer keyboard shortcuts. Never send emails without asking."></textarea>
+      </div>
 
       <h2>App</h2>
       <label class="toggle"><input type="checkbox" id="companion"><span></span>Show the companion where it acts</label>
@@ -143,7 +171,7 @@
     <div class="step" data-step="0">
       <svg class="hero" viewBox="0 0 24 24"><path d="M12 2.5c3.4 3 5.2 6.3 5.2 9.6 0 2.9-2.3 5.2-5.2 5.2s-5.2-2.3-5.2-5.2C6.8 8.8 8.6 5.5 12 2.5Z"/><path d="M12 17.3v4.2M8.3 20.4h7.4" fill="none"/></svg>
       <h1>Talk, it clicks.</h1>
-      <p>Hold a shortcut, say what you want, and Freefall works your apps while you watch. It can start before you finish the sentence.</p>
+      <p>Press <kbd>Ctrl</kbd>+<kbd>Space</kbd> and just talk. Freefall watches your screen live and works your apps while you speak, often before you finish the sentence.</p>
       <ul class="bullets">
         <li><b>Any model.</b> Claude, Gemini, OpenAI, OpenRouter, or one on your PC.</li>
         <li><b>Safe by default.</b> Starts in Dry run: it shows where it would click, and clicks nothing.</li>
@@ -155,8 +183,8 @@
     <div class="step" data-step="1">
       <h2>What leaves your PC</h2>
       <ul class="bullets">
-        <li><b>Your screen</b>, one frame a second, only while a task runs. Pick one app in <i>Sharing</i> to send only that app's windows.</li>
-        <li><b>Your voice</b>, only while you hold the talk shortcut. With an on-PC voice model it never leaves.</li>
+        <li><b>Your screen</b>, only while Live is on or a task runs, up to 4 frames a second while it changes. Pick one app in <i>Sharing</i> to send only that app's windows.</li>
+        <li><b>Your voice</b>, only while Live is on (or while you hold the shortcut in push-to-talk). Live sends your voice and screen to Gemini Live.</li>
         <li><b>Names of buttons and fields</b> in the shared app, never what's in a password field.</li>
       </ul>
       <p class="help">It all goes to the model you pick in the next step, and nowhere else. Freefall keeps no recordings. Windows shows a yellow border around what's being shared.</p>
@@ -171,13 +199,18 @@
         <input id="obKey" type="password" placeholder="Paste your key" spellcheck="false">
         <p class="help">Saved in Windows Credential Manager. Never written to a file.</p>
       </div>
+      <div class="field" id="obLiveKeyField" hidden>
+        <label for="obLiveKey">Google (Gemini) API key for Live</label>
+        <input id="obLiveKey" type="password" placeholder="Paste your Google AI Studio key" spellcheck="false">
+        <p class="help">Live hears you and watches the screen through Gemini Live. <a href="#" id="obUsePush">Use push to talk instead</a></p>
+      </div>
       <div class="row end"><button class="secondary" data-back>Back</button><button class="primary" id="obModelNext">Continue</button></div>
     </div>
 
     <div class="step" data-step="3">
       <h2>Your voice</h2>
       <div class="field">
-        <label for="obHotkey">Hold this to talk</label>
+        <label for="obHotkey">Press this to start Live (press again to stop)</label>
         <select id="obHotkey"></select>
       </div>
       <div class="mic">

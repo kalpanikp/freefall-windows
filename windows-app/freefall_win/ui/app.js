@@ -55,12 +55,12 @@ function render() {
   } else n.hidden = true;
 
   // feed
-  if (S.feed.length !== feedCount) {
-    feedCount = S.feed.length;
+  if (S.feed.length + (S.feed.length ? S.feed[S.feed.length - 1].text.length * 1000 : 0) !== feedCount) {
+    feedCount = S.feed.length + (S.feed.length ? S.feed[S.feed.length - 1].text.length * 1000 : 0);
     const f = $("#feed");
     f.replaceChildren(...S.feed.map(m => {
       const d = document.createElement("div");
-      d.className = "msg " + m.who; d.textContent = m.text; return d;
+      d.className = "msg " + m.who + (m.partial ? " partial" : ""); d.textContent = m.text; return d;
     }));
     f.scrollTop = f.scrollHeight;
     if (!$("#onboard").hidden) {
@@ -83,11 +83,23 @@ function render() {
     }
   } else { c.hidden = true; clearInterval(confirmTimer); }
 
-  // talk / stop
-  $("#talk").classList.toggle("on", S.talking);
-  $("span", $("#talk")).textContent = S.talking ? "Listening… release to send" : "Hold to talk";
-  $("#stop").classList.toggle("live", ["working", "listening"].includes(S.status) || !!S.confirm);
-  $("#hint").innerHTML = `Hold ${keys(s.hotkey)} anywhere to talk · <kbd>Esc</kbd> twice stops`;
+  // talk / live / stop
+  const talk = $("#talk"), live = s.voice_mode === "live";
+  talk.classList.toggle("on", S.talking);
+  talk.classList.toggle("live", S.live);
+  talk.classList.toggle("typing", S.live && S.typing);
+  talk.classList.toggle("pending", S.live_pending);
+  $(".t", talk).textContent = live
+    ? (S.live ? (S.typing ? "Typing — Ctrl+D to talk" : "Live — just talk") : (S.live_pending ? "Starting Live…" : "Start Live"))
+    : (S.talking ? "Listening… release to send" : "Hold to talk");
+  $("#stop").classList.toggle("live", ["working", "listening"].includes(S.status) || !!S.confirm || S.live);
+  $("#hint").innerHTML = live
+    ? `${keys(s.hotkey)} Live on/off · <kbd>Ctrl</kbd>+<kbd>D</kbd> type · <kbd>Esc</kbd><kbd>Esc</kbd> stop`
+    : `Hold ${keys(s.hotkey)} anywhere to talk · <kbd>Esc</kbd> twice stops`;
+  const tm = $("#timing");
+  tm.hidden = S.timing_ms == null;
+  if (S.timing_ms != null) tm.innerHTML = `Last request: first action <b>${S.timing_ms.toLocaleString()} ms</b> after you finished`;
+  if (S.typing && document.activeElement !== $("#text")) $("#text").focus();
 
   renderSettings();
 
@@ -134,6 +146,15 @@ function renderSettings() {
   fillSelect($("#hotkey"), O.hotkeys.map(h => [h, h.split("+").map(cap).join(" + ")]), s.hotkey);
   fillSelect($("#obHotkey"), O.hotkeys.map(h => [h, h.split("+").map(cap).join(" + ")]), s.hotkey);
   $("#speak").checked = s.speak_replies;
+  $$("#voiceMode button").forEach(b => b.classList.toggle("on", b.dataset.v === s.voice_mode));
+  $$("#actionSpeed button").forEach(b => b.classList.toggle("on", b.dataset.v === s.action_speed));
+  $("#liveModelField").hidden = s.voice_mode !== "live";
+  $("#sttField").hidden = s.voice_mode === "live";
+  fillSelect($("#liveModel"), O.live_models.map(m => [m.id, m.label]), s.live_model);
+  const lm = O.live_models.find(m => m.id === s.live_model);
+  $("#liveNote").textContent = lm ? lm.note : "";
+  const ins = $("#instructions");
+  if (document.activeElement !== ins) ins.value = s.instructions || "";
   $("#companion").checked = s.show_companion;
   $("#autostart").checked = s.start_with_windows;
   const local = O.speech.find(x => x.id === s.stt);
@@ -195,14 +216,26 @@ function wire() {
 
   const talk = $("#talk");
   let holding = false;
-  const down = e => { e.preventDefault(); holding = true; api().talk_start(); };
+  const isLive = () => S && S.settings.voice_mode === "live";
+  const down = e => {
+    e.preventDefault();
+    if (isLive()) { api().toggle_live(); return; }
+    holding = true; api().talk_start();
+  };
   const up = () => { if (holding) { holding = false; api().talk_end(); } };
   talk.addEventListener("pointerdown", down);
   window.addEventListener("pointerup", up);
   talk.addEventListener("pointercancel", up);
 
   $("#stop").onclick = () => api().stop();
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#driveModal").hidden) closeDrive(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !$("#driveModal").hidden) closeDrive();
+    if (e.ctrlKey && (e.key === "d" || e.key === "D") && S && S.live) { e.preventDefault(); api().toggle_typing(); }
+  });
+  $$("#voiceMode button").forEach(b => b.onclick = () => api().apply({ voice_mode: b.dataset.v }));
+  $$("#actionSpeed button").forEach(b => b.onclick = () => api().apply({ action_speed: b.dataset.v }));
+  $("#liveModel").onchange = e => api().apply({ live_model: e.target.value });
+  $("#instructions").onchange = e => api().apply({ instructions: e.target.value });
 
   $("#approve").onclick = () => api().confirm($("#confirm").dataset.id, true);
   $("#deny").onclick = () => api().confirm($("#confirm").dataset.id, false);
@@ -284,6 +317,10 @@ function buildModelChoices() {
   const needs = obModel.key && !S.keys[obModel.key];
   $("#obKeyField").hidden = !needs;
   if (needs) $("#obKeyLabel").textContent = `${KEY_NAMES[obModel.key]} API key`;
+  // Live runs on Gemini: ask for the Google key unless the planner's key is it.
+  const liveNeeds = S.settings.voice_mode === "live" && obModel.id !== "fake:demo"
+    && !S.keys.gemini && obModel.key !== "gemini";
+  $("#obLiveKeyField").hidden = !liveNeeds;
 }
 function wireOnboarding() {
   $$("[data-next]").forEach(b => b.onclick = () => goStep(obStep + 1));
@@ -292,9 +329,14 @@ function wireOnboarding() {
     const key = $("#obKey").value.trim();
     if (obModel.key && !S.keys[obModel.key] && !key) { $("#obKey").focus(); return; }
     if (key) { await api().set_key(obModel.key, key); $("#obKey").value = ""; }
-    await api().apply({ provider: obModel.id });
+    const lk = $("#obLiveKey").value.trim();
+    if (lk) { await api().set_key("gemini", lk); $("#obLiveKey").value = ""; }
+    // The demo has no live model: it uses push to talk.
+    const extra = obModel.id === "fake:demo" ? { voice_mode: "push" } : {};
+    await api().apply({ provider: obModel.id, ...extra });
     goStep(3);
   };
+  $("#obUsePush").onclick = async e => { e.preventDefault(); await api().apply({ voice_mode: "push" }); buildModelChoices(); };
   $("#obHotkey").onchange = e => api().apply({ hotkey: e.target.value });
   $("#obMicTest").onclick = async () => {
     $("#obMicResult").textContent = "Listening for 2 seconds…";
