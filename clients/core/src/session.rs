@@ -49,6 +49,10 @@ impl ClientConfig {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Asks the person about a `confirm.request` (the desktop app's dialog).
+/// Returns whether they approved. Replaces [`ConfirmPolicy`] when set.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -72,6 +76,11 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    confirmer: Option<Confirmer>,
+    audio_seq: u32,
+    /// Global points the agent's pointer lines act on (or would, in dry-run),
+    /// in order, for an on-screen companion. The app drains it.
+    pub points: Vec<[f64; 2]>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -99,6 +108,9 @@ impl<T: Transport> Client<T> {
             in_flight: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
+            audio_seq: 0,
+            points: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -165,6 +177,43 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Push to talk: one chunk of PCM16 24 kHz mono microphone audio.
+    pub fn send_audio(&mut self, pcm16: &[u8]) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        let seq = self.audio_seq;
+        self.t
+            .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm16))
+    }
+
+    /// Push to talk released: the brain transcribes what it got.
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    /// Ask the person about confirmations instead of the fixed policy.
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
+    }
+
+    /// The app's Stop button: the same as Esc twice. Stops the session for
+    /// good, lets go of what the agent holds and NACKs what is in flight.
+    pub fn stop_now(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        let released = self.release_input();
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids: self.in_flight.clone(),
+            released,
+        };
+        self.send(ev::INPUT_NACK, &nack)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -304,7 +353,11 @@ impl<T: Transport> Client<T> {
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.confirmer.as_mut() {
+                        Some(ask) => ask(r),
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -395,6 +448,11 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        if let Some((px, py)) = line.point()
+            && let Ok((x, y)) = mapping.to_global(px, py)
+        {
+            self.points.push([x, y]);
+        }
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));

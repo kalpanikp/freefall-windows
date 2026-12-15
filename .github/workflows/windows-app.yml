@@ -1,0 +1,100 @@
+# Freefall for Windows: test, build the engine and the app, and make the
+# installer on a real Windows runner. Download Freefall-Setup-*.exe from the
+# run's artifacts, or from the release a v*-win tag creates.
+name: windows-app
+
+on:
+  push:
+    paths: ["windows-app/**", "clients/**", "src/**", "pyproject.toml", ".github/workflows/windows-app.yml"]
+  pull_request:
+    paths: ["windows-app/**", "clients/**", "src/**"]
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: C:\ft   # short path: MAX_PATH (clients/windows/README.md)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Engine tests (fake backends) and real Windows backends
+        working-directory: clients
+        run: |
+          cargo test --locked -p freefall-client-core -p freefall-windows
+          cargo build --locked --release -p freefall-windows
+          cargo build --locked -p freefall-windows
+
+      - name: Install the brain and the app's dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev,voice,local-stt]"
+          python -m pip install -r windows-app/requirements.txt pytest
+
+      - name: App tests (real brain + real engine, fake OS)
+        env:
+          FREEFALL_ENGINE: C:\ft\debug\freefall-windows.exe
+        run: |
+          New-Item -ItemType Directory -Force clients\target\debug | Out-Null
+          Copy-Item C:\ft\debug\freefall-windows.exe clients\target\debug\
+          python -m pytest -q windows-app/tests
+
+      - name: Engine end-to-end on this desktop (Win32 fixture window)
+        working-directory: clients
+        continue-on-error: true   # the runner's desktop session varies
+        run: cargo test --locked -p freefall-windows --test e2e_windows -- --nocapture
+
+      - name: Bundle the app (PyInstaller)
+        working-directory: windows-app
+        run: |
+          New-Item -ItemType Directory -Force ..\clients\target\release | Out-Null
+          Copy-Item C:\ft\release\freefall-windows.exe ..\clients\target\release\
+          pyinstaller --noconfirm --clean freefall.spec
+
+      - name: Smoke test the bundle (brain starts, engine answers)
+        working-directory: windows-app
+        run: |
+          $port = 8799
+          $brain = Start-Process -PassThru -WindowStyle Hidden dist\Freefall\Freefall.exe `
+            -ArgumentList "--brain-serve","--host","127.0.0.1","--port","$port","--provider","fake:demo","--decider","local","--stt","fake:hi"
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $c = New-Object Net.Sockets.TcpClient("127.0.0.1", $port); $c.Close(); $ok = $true; break } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $ok) { Stop-Process -Id $brain.Id -Force; throw "bundled brain did not start" }
+          $engine = Get-ChildItem -Recurse dist\Freefall -Filter freefall-windows.exe | Select-Object -First 1
+          $out = '{"cmd":"text","text":"show me a dry run"}' + "`n" | & $engine.FullName --app --fake --brain "ws://127.0.0.1:$port/v1/session"
+          Stop-Process -Id $brain.Id -Force
+          $out | Select-Object -First 15
+          if (-not ($out -match '"ev":"ready"')) { throw "bundled engine did not reach the brain" }
+
+      - name: Installer (Inno Setup)
+        working-directory: windows-app
+        run: |
+          choco install innosetup --no-progress -y
+          $env:FREEFALL_VERSION = "0.1.$env:GITHUB_RUN_NUMBER"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Freefall-Setup
+          path: windows-app/dist/Freefall-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" (Get-ChildItem windows-app\dist\Freefall-Setup-*.exe).FullName --clobber

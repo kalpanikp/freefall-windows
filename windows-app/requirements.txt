@@ -1,0 +1,12 @@
+# Freefall for Windows: the app's own dependencies. The brain's come from the
+# repo's pyproject.toml ([voice,local-stt] extras). Top-level pins; pip
+# resolves the rest on the Windows build runner.
+pywebview==6.2.1
+pystray==0.19.5
+pillow==13.0.0
+keyring==25.7.0
+pyttsx3==2.99
+comtypes==1.5.0
+pywin32==311; sys_platform == "win32"
+sounddevice==0.5.6
+pyinstaller==6.22.3

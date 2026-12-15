@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freefall</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c3.4 3 5.2 6.3 5.2 9.6 0 2.9-2.3 5.2-5.2 5.2s-5.2-2.3-5.2-5.2C6.8 8.8 8.6 5.5 12 2.5Z"/><path d="M12 17.3v4.2M8.3 20.4h7.4" fill="none"/></svg>
+      <span>Freefall</span>
+    </div>
+    <div class="chip" id="status"><i></i><span>Starting</span></div>
+  </header>
+
+  <nav class="modes" role="radiogroup" aria-label="Mode">
+    <button data-mode="dry-run" role="radio"><b>Dry run</b><small>plans only</small></button>
+    <button data-mode="guide" role="radio"><b>Guide</b><small>points</small></button>
+    <button data-mode="background" role="radio"><b>Background</b><small>one app</small></button>
+    <button data-mode="drive" role="radio"><b>Drive</b><small>mouse + keys</small></button>
+  </nav>
+
+  <div class="scope">
+    <label for="scope">Sharing</label>
+    <select id="scope"></select>
+    <button class="ghost icon" id="refreshApps" title="Refresh the app list" aria-label="Refresh the app list">
+      <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+    </button>
+  </div>
+
+  <main id="views">
+    <section id="home" class="view">
+      <div id="notice" class="notice" hidden><span></span><button class="ghost icon" aria-label="Dismiss">✕</button></div>
+      <div id="feed" class="feed" aria-live="polite"></div>
+      <div id="confirm" class="confirm" hidden>
+        <div class="confirm-head"><span class="warn-dot"></span>Freefall wants to</div>
+        <p id="confirmText"></p>
+        <div class="bar"><i id="confirmBar"></i></div>
+        <div class="row">
+          <button class="secondary" id="deny">Don't</button>
+          <button class="primary" id="approve">Do it</button>
+        </div>
+      </div>
+      <form id="composer" class="composer" autocomplete="off">
+        <textarea id="text" rows="1" placeholder="Ask Freefall to do something…"></textarea>
+        <button class="send icon" type="submit" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+        </button>
+      </form>
+      <div class="actions">
+        <button id="talk" class="talk" aria-label="Hold to talk">
+          <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+          <span>Hold to talk</span>
+        </button>
+        <button id="stop" class="stop" title="Stop everything (Esc twice)">
+          <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></svg>
+          <span>Stop</span>
+        </button>
+      </div>
+      <p class="hint" id="hint">Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere to talk · <kbd>Esc</kbd> twice stops</p>
+    </section>
+
+    <section id="settings" class="view" hidden>
+      <h2>Model</h2>
+      <div class="field">
+        <label for="provider">Planner</label>
+        <select id="provider"></select>
+        <input id="providerCustom" placeholder="vendor:model, e.g. ollama:qwen3-vl" hidden>
+        <p class="help" id="providerNote"></p>
+      </div>
+      <div class="field">
+        <label for="decider">Quick decisions</label>
+        <select id="decider"></select>
+      </div>
+
+      <h2>API keys <small id="keyStore">saved in Windows Credential Manager</small></h2>
+      <div id="keys" class="keys"></div>
+
+      <h2>Voice</h2>
+      <div class="field">
+        <label for="stt">Speech to text</label>
+        <select id="stt"></select>
+        <div class="row tight" id="speechModelRow" hidden>
+          <button class="secondary small" id="installSpeech">Download voice model</button>
+          <span class="help" id="speechModelState"></span>
+        </div>
+      </div>
+      <div class="field two">
+        <div>
+          <label for="lang">Language</label>
+          <select id="lang"></select>
+        </div>
+        <div>
+          <label for="hotkey">Talk shortcut</label>
+          <select id="hotkey"></select>
+        </div>
+      </div>
+      <label class="toggle"><input type="checkbox" id="speak"><span></span>Speak replies out loud</label>
+
+      <h2>App</h2>
+      <label class="toggle"><input type="checkbox" id="companion"><span></span>Show the companion where it acts</label>
+      <label class="toggle"><input type="checkbox" id="autostart"><span></span>Start with Windows</label>
+      <div class="row tight">
+        <button class="secondary small" id="openLogs">Open logs</button>
+        <button class="secondary small" id="rerunOnboarding">Run setup again</button>
+      </div>
+      <p class="help about">Freefall for Windows. Built on <a href="#" data-href="https://github.com/walidboulanouar/freefall">Freefall</a> (MIT). Your screen goes only to the model you pick, only while a task runs. Freefall's own windows are hidden from capture.</p>
+    </section>
+  </main>
+
+  <footer class="tabs">
+    <button data-tab="home" class="on">
+      <svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V20h-5v-5H9v5H4z"/></svg>Home
+    </button>
+    <button data-tab="settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2"/></svg>Settings
+    </button>
+  </footer>
+
+  <!-- Drive consent -->
+  <div class="modal" id="driveModal" hidden>
+    <div class="sheet">
+      <h3>Let Freefall use your mouse and keyboard?</h3>
+      <p>In Drive mode Freefall moves the real pointer and types like you would. Check each box to turn it on. You'll be asked again next time.</p>
+      <label class="check"><input type="checkbox"><span>I'll keep my hands off while it works. Moving the mouse or pressing a key takes over at once.</span></label>
+      <label class="check"><input type="checkbox"><span>Pressing <kbd>Esc</kbd> twice stops everything. It may not reach Freefall while an administrator window is in front.</span></label>
+      <label class="check"><input type="checkbox"><span>Drive is new on Windows. It still asks before sending, deleting, paying or typing passwords.</span></label>
+      <div class="row">
+        <button class="secondary" id="driveCancel">Cancel</button>
+        <button class="primary danger" id="driveOk" disabled>Turn on Drive</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First run -->
+  <div class="onboard" id="onboard" hidden>
+    <div class="steps"><i></i><i></i><i></i><i></i><i></i></div>
+
+    <div class="step" data-step="0">
+      <svg class="hero" viewBox="0 0 24 24"><path d="M12 2.5c3.4 3 5.2 6.3 5.2 9.6 0 2.9-2.3 5.2-5.2 5.2s-5.2-2.3-5.2-5.2C6.8 8.8 8.6 5.5 12 2.5Z"/><path d="M12 17.3v4.2M8.3 20.4h7.4" fill="none"/></svg>
+      <h1>Talk, it clicks.</h1>
+      <p>Hold a shortcut, say what you want, and Freefall works your apps while you watch. It can start before you finish the sentence.</p>
+      <ul class="bullets">
+        <li><b>Any model.</b> Claude, Gemini, OpenAI, OpenRouter, or one on your PC.</li>
+        <li><b>Safe by default.</b> Starts in Dry run: it shows where it would click, and clicks nothing.</li>
+        <li><b>Always yours.</b> Move the mouse to take over. <kbd>Esc</kbd> twice stops it.</li>
+      </ul>
+      <div class="row end"><button class="primary" data-next>Get started</button></div>
+    </div>
+
+    <div class="step" data-step="1">
+      <h2>What leaves your PC</h2>
+      <ul class="bullets">
+        <li><b>Your screen</b>, one frame a second, only while a task runs. Pick one app in <i>Sharing</i> to send only that app's windows.</li>
+        <li><b>Your voice</b>, only while you hold the talk shortcut. With an on-PC voice model it never leaves.</li>
+        <li><b>Names of buttons and fields</b> in the shared app, never what's in a password field.</li>
+      </ul>
+      <p class="help">It all goes to the model you pick in the next step, and nowhere else. Freefall keeps no recordings. Windows shows a yellow border around what's being shared.</p>
+      <div class="row end"><button class="secondary" data-back>Back</button><button class="primary" data-next>Understood</button></div>
+    </div>
+
+    <div class="step" data-step="2">
+      <h2>Pick a model</h2>
+      <div id="obModels" class="choices"></div>
+      <div class="field" id="obKeyField" hidden>
+        <label for="obKey" id="obKeyLabel">API key</label>
+        <input id="obKey" type="password" placeholder="Paste your key" spellcheck="false">
+        <p class="help">Saved in Windows Credential Manager. Never written to a file.</p>
+      </div>
+      <div class="row end"><button class="secondary" data-back>Back</button><button class="primary" id="obModelNext">Continue</button></div>
+    </div>
+
+    <div class="step" data-step="3">
+      <h2>Your voice</h2>
+      <div class="field">
+        <label for="obHotkey">Hold this to talk</label>
+        <select id="obHotkey"></select>
+      </div>
+      <div class="mic">
+        <button class="secondary" id="obMicTest">Test microphone</button>
+        <div class="meter"><i id="obMicLevel"></i></div>
+      </div>
+      <p class="help" id="obMicResult">Say a few words after you press Test.</p>
+      <div class="row end"><button class="secondary" data-back>Back</button><button class="primary" data-next>Continue</button></div>
+    </div>
+
+    <div class="step" data-step="4">
+      <h2>Try a dry run</h2>
+      <p>Freefall plans on your real screen and shows where it would act. Nothing is clicked or typed.</p>
+      <button class="primary wide" id="obDry">Show me a dry run</button>
+      <div id="obDryFeed" class="feed mini"></div>
+      <div class="row end"><button class="secondary" data-back>Back</button><button class="primary" id="obDone">Finish</button></div>
+    </div>
+  </div>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -54,6 +54,9 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--app") {
+        return app_main(&args);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -93,6 +96,65 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
     };
+    Err("the real Windows backends run on Windows only; use --fake here".into())
+}
+
+/// `--app`: the engine of the Freefall for Windows desktop app, JSON lines
+/// on stdin and stdout (`freefall_client_core::app`).
+fn app_main(args: &[String]) -> i32 {
+    use freefall_client_core::app;
+    let a = match app::parse_app_args(args) {
+        Ok(a) => a,
+        Err(e) => {
+            app::print_event(serde_json::json!({"ev": "fatal", "message": e}));
+            return 2;
+        }
+    };
+    let rx = app::stdin_channel();
+    let result = if a.fake {
+        let private = a.private.is_some();
+        let make = move || {
+            let target = private.then_some(FAKE_TARGET);
+            Ok(app::SessionParts {
+                backends: fakes::backends(target).0,
+                monitor: Box::new(Vec::new),
+                target,
+            })
+        };
+        app::run_app(CLIENT_NAME, &a, make, rx, app::print_event)
+    } else {
+        app_real(&a, rx)
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            app::print_event(serde_json::json!({"ev": "fatal", "message": e}));
+            1
+        }
+    }
+}
+
+#[cfg(windows)]
+fn app_real(a: &freefall_client_core::app::AppArgs, rx: std::sync::mpsc::Receiver<String>) -> Result<(), String> {
+    use freefall_client_core::app;
+    win::init()?;
+    let private = a.private.clone();
+    let make = move || {
+        // Re-bind each session: the app may have restarted since.
+        let target = private.as_deref().map(win::find_target).transpose()?;
+        let backends = win::backends(target)?;
+        let monitor = win::monitor::Monitor::start()?;
+        Ok(app::SessionParts {
+            backends,
+            monitor: Box::new(move || monitor.drain()),
+            target,
+        })
+    };
+    app::run_app(CLIENT_NAME, a, make, rx, app::print_event)
+}
+
+#[cfg(not(windows))]
+fn app_real(_: &freefall_client_core::app::AppArgs, _: std::sync::mpsc::Receiver<String>) -> Result<(), String> {
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
 
