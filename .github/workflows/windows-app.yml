@@ -93,6 +93,18 @@ jobs:
           path: windows-app/dist/Freefall-Setup-*.exe
           if-no-files-found: error
 
+      - name: Publish a release (direct download, no GitHub login)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/windows-app'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = (Get-ChildItem windows-app\dist\Freefall-Setup-*.exe).FullName
+          Copy-Item $exe windows-app\dist\Freefall-Setup.exe
+          $tag = "win-v0.1.$env:GITHUB_RUN_NUMBER"
+          gh release create $tag windows-app\dist\Freefall-Setup.exe --target $env:GITHUB_SHA --latest `
+            --title "Freefall for Windows 0.1.$env:GITHUB_RUN_NUMBER" `
+            --notes "Download **Freefall-Setup.exe** and run it. Newest build is always at https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Freefall-Setup.exe"
+
       - name: Attach to the release
         if: github.event_name == 'release'
         env:

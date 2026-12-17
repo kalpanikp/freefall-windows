@@ -19,9 +19,24 @@ def run(argv: list[str]) -> int:
         from freefall.cli import main as brain  # noqa: PLC0415
 
         return brain(["speech-model", *argv[1:]])
-    from .app import main  # noqa: PLC0415
+    try:
+        from .app import main  # noqa: PLC0415
 
-    return main(argv)
+        return main(argv)
+    except Exception:  # noqa: BLE001 (a crash must leave a trace, not vanish)
+        import traceback  # noqa: PLC0415
+
+        from .settings import log_dir  # noqa: PLC0415
+        from .winsys import message  # noqa: PLC0415
+
+        text = traceback.format_exc()
+        path = log_dir() / "app-crash.log"
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        message(f"Freefall couldn't start.\n\n{text.strip().splitlines()[-1]}\n\nDetails: {path}", error=True)
+        return 1
 
 
 if __name__ == "__main__":

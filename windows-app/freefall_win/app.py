@@ -209,13 +209,16 @@ class App:
     def show(self) -> None:
         if self.window is None:
             return
-        left, top, right, bottom = winsys.work_area()
-        try:
-            self.window.move(right - W - 12, bottom - H - 12)
-        except Exception:  # noqa: BLE001
-            pass
+        # No manual placement: with display scaling (125-150%) raw pixel
+        # positions put the window off-screen. Windows centres it.
         self.window.show()
         self.window.restore()
+        try:
+            # Bring it in front of whatever has focus, then let go of on-top.
+            self.window.on_top = True
+            self.window.on_top = False
+        except Exception:  # noqa: BLE001
+            pass
         self.bridge.js("window.ff && ff.shown && ff.shown()")
 
     def hide(self) -> None:
@@ -292,15 +295,12 @@ class App:
     def run(self) -> None:
         import webview  # noqa: PLC0415
 
-        left, top, right, bottom = winsys.work_area()
         self.window = webview.create_window(
             "Freefall",
             url=str(UI / "index.html"),
             js_api=Api(self),
             width=W,
             height=H,
-            x=right - W - 12,
-            y=bottom - H - 12,
             min_size=(360, 520),
             hidden=self.minimized and self.store.load().onboarded,
             background_color="#0d0e12",
@@ -324,6 +324,10 @@ class App:
 def main(argv: list[str]) -> int:
     winsys.dpi_aware()
     if not winsys.single_instance():
+        winsys.message(
+            "Freefall is already running.\n\nLook for the drop icon in the system tray "
+            "(click ^ at the bottom right of the taskbar), or press Ctrl+Space to start Live.",
+        )
         return 0
     App(minimized="--minimized" in argv).run()
     return 0

@@ -233,3 +233,12 @@ def single_instance(name: str = "Local\\FreefallForWindows") -> bool:
         return True
     kernel32.CreateMutexW(None, False, name)
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
+def message(text: str, title: str = "Freefall", error: bool = False) -> None:
+    """A plain Windows message box (works even when the window can't open)."""
+    if not WINDOWS:
+        print(text)
+        return
+    MB_ICONERROR, MB_ICONINFORMATION, MB_SETFOREGROUND = 0x10, 0x40, 0x10000
+    user32.MessageBoxW(None, text, title, (MB_ICONERROR if error else MB_ICONINFORMATION) | MB_SETFOREGROUND)
